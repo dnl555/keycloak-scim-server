@@ -212,6 +212,7 @@ public class OrganizationUserController extends UsersController  {
         KeycloakSession session = scimContext.getSession();
         RealmModel realm = scimContext.getRealm();
         ScimConfig config = scimContext.getConfig();
+        patchRequest = withoutForbiddenUsernameChange(realm, existing, patchRequest);
 
         UserProfileValidationService.validateForPatch(
             session,

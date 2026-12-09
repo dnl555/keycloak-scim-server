@@ -300,6 +300,7 @@ public class UsersController extends AbstractController {
         UserModel existing,
         fi.metatavu.keycloak.scim.server.model.PatchRequest patchRequest
     ) throws UnsupportedPatchOperation, UserProfileValidationException {
+        patchRequest = withoutForbiddenUsernameChange(scimContext.getRealm(), existing, patchRequest);
         UserProfileValidationService.validateForPatch(
             scimContext.getSession(),
             userAttributes,
@@ -336,6 +337,48 @@ public class UsersController extends AbstractController {
      * @return patched attributes keyed by Keycloak user profile attribute name
      * @throws UnsupportedPatchOperation when operation is unsupported
      */
+    // Entra renames deleted users; with username edits off that rename would reject the whole PATCH, deactivation included.
+    protected fi.metatavu.keycloak.scim.server.model.PatchRequest withoutForbiddenUsernameChange(
+        RealmModel realm,
+        UserModel existing,
+        fi.metatavu.keycloak.scim.server.model.PatchRequest patchRequest
+    ) {
+        if (realm == null || realm.isEditUsernameAllowed() || patchRequest.getOperations() == null) {
+            return patchRequest;
+        }
+        var kept = new java.util.ArrayList<fi.metatavu.keycloak.scim.server.model.PatchRequestOperationsInner>();
+        boolean dropped = false;
+        for (var operation : patchRequest.getOperations()) {
+            String path = normalizeScimPath(operation.getPath());
+            if (path == null && operation.getValue() instanceof Map<?, ?> valueMap && valueMap.containsKey("userName")
+                    && isUsernameChange(existing, valueMap.get("userName"))) {
+                var rest = new java.util.LinkedHashMap<Object, Object>(valueMap);
+                rest.remove("userName");
+                var copy = new fi.metatavu.keycloak.scim.server.model.PatchRequestOperationsInner();
+                copy.setOp(operation.getOp());
+                copy.setValue(rest);
+                kept.add(copy);
+                dropped = true;
+            } else if ("userName".equals(path) && isUsernameChange(existing, operation.getValue())) {
+                dropped = true;
+            } else {
+                kept.add(operation);
+            }
+        }
+        if (!dropped) {
+            return patchRequest;
+        }
+        logger.warn("Ignoring userName change for user " + existing.getId() + ": realm does not allow editing usernames");
+        var filtered = new fi.metatavu.keycloak.scim.server.model.PatchRequest();
+        filtered.setSchemas(patchRequest.getSchemas());
+        filtered.setOperations(kept);
+        return filtered;
+    }
+
+    private static boolean isUsernameChange(UserModel existing, Object value) {
+        return value != null && !String.valueOf(value).equalsIgnoreCase(existing.getUsername());
+    }
+
     protected Map<String, Object> collectPatchAttributesForValidation(
         UserAttributes userAttributes,
         fi.metatavu.keycloak.scim.server.model.PatchRequest patchRequest

@@ -26,6 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -42,6 +43,8 @@ class UsersControllerTest {
     private UserAttributes userAttributes;
     @Mock
     private StringUserAttribute displayNameAttribute;
+    @Mock
+    private StringUserAttribute usernameAttribute;
     @Mock
     private KeycloakSession keycloakSession;
     @Mock
@@ -156,6 +159,53 @@ class UsersControllerTest {
 
         verify(displayNameAttribute).write(userModel, "Jane Roe");
         assertNotNull(result);
+    }
+
+    /**
+     * Entra renames a deleted user's userName and sends that with active=false in one PATCH. When the
+     * realm does not allow editing usernames, the rename must be dropped so the deactivation lands.
+     */
+    @Test
+    void testPatchDropsUsernameChangeWhenRealmForbidsItAndAppliesTheRest()
+            throws UnsupportedPatchOperation, UserProfileValidationException {
+        fi.metatavu.keycloak.scim.server.model.PatchRequest patchRequest =
+                new fi.metatavu.keycloak.scim.server.model.PatchRequest();
+
+        PatchRequestOperationsInner rename = new PatchRequestOperationsInner();
+        rename.setOp("Replace");
+        rename.setPath("userName");
+        rename.setValue("0123456789abcdef0123456789abcdefjdoe@example.com");
+
+        PatchRequestOperationsInner other = new PatchRequestOperationsInner();
+        other.setOp("Replace");
+        other.setPath("displayName");
+        other.setValue("Jane Roe");
+
+        patchRequest.setOperations(List.of(rename, other));
+
+        RealmScimConfig realmScimConfig = new RealmScimConfig(realmModel);
+        when(scimContext.getConfig()).thenReturn(realmScimConfig);
+        when(scimContext.getSession()).thenReturn(keycloakSession);
+        when(scimContext.getRealm()).thenReturn(realmModel);
+        when(realmModel.isEditUsernameAllowed()).thenReturn(false);
+        when(scimContext.getServerBaseUri()).thenReturn(URI.create("http://localhost:8080/auth/realms/master/scim"));
+        when(keycloakSession.getProvider(UserProfileProvider.class)).thenReturn(null);
+
+        when(userModel.getId()).thenReturn("test-user-id");
+        lenient().when(userModel.getUsername()).thenReturn("jdoe@example.com");
+        when(userModel.getEmail()).thenReturn("jdoe@example.com");
+        when(userModel.isEnabled()).thenReturn(true);
+
+        lenient().doReturn(usernameAttribute).when(userAttributes).findByScimPath("userName");
+        lenient().when(usernameAttribute.getSourceId()).thenReturn("username");
+        doReturn(displayNameAttribute).when(userAttributes).findByScimPath("displayName");
+        when(displayNameAttribute.getSourceId()).thenReturn("displayName");
+        when(userAttributes.listBySource(any())).thenReturn(List.of());
+
+        usersController.patchUser(scimContext, userAttributes, userModel, patchRequest);
+
+        verify(usernameAttribute, never()).write(any(), any());
+        verify(displayNameAttribute).write(userModel, "Jane Roe");
     }
 
     /**
